@@ -28,8 +28,6 @@ import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizer
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
-import com.google.mlkit.vision.segmentation.Segmentation
-import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -95,11 +93,6 @@ class SceneAssistant(private val context: Context) : SensorEventListener {
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
                 .setMinFaceSize(0.08f)
                 .build()
-        )
-    }
-    private val segmenter by lazy {
-        Segmentation.getClient(
-            SelfieSegmenterOptions.Builder().setDetectorMode(SelfieSegmenterOptions.STREAM_MODE).build()
         )
     }
     private var gestureRecognizer: GestureRecognizer? = null
@@ -214,14 +207,14 @@ class SceneAssistant(private val context: Context) : SensorEventListener {
 
         if (wantPortraitMask) {
             runCatching {
-                val m = Tasks.await(segmenter.process(InputImage.fromBitmap(upright, 0)), 400, TimeUnit.MILLISECONDS)
-                val buf = m.buffer.asFloatBuffer()
-                val px = IntArray(m.width * m.height)
-                for (i in px.indices) px[i] = ((buf.get(i).coerceIn(0f, 1f) * 255f).toInt() shl 24)
+                // Person mask from MediaPipe (see PersonSegmenter for why not ML Kit's selfie model).
+                val m = com.emaginator.app.imaging.PersonSegmenter.segment(upright) ?: error("no person model")
+                val px = IntArray(m.w * m.h)
+                for (i in px.indices) px[i] = ((m.data[i].coerceIn(0f, 1f) * 255f).toInt() shl 24)
                 var cover = 0
                 for (i in px.indices) if ((px[i] ushr 24) > 128) cover++
                 // No person in view: don't blur the whole preview.
-                val bmp = if (cover > px.size / 50) Bitmap.createBitmap(px, m.width, m.height, Bitmap.Config.ARGB_8888) else null
+                val bmp = if (cover > px.size / 50) Bitmap.createBitmap(px, m.w, m.h, Bitmap.Config.ARGB_8888) else null
                 main.post { portraitMask = bmp }
             }
         } else if (portraitMask != null) main.post { portraitMask = null }
@@ -288,7 +281,6 @@ class SceneAssistant(private val context: Context) : SensorEventListener {
     fun stop() {
         sensorManager?.unregisterListener(this)
         runCatching { faceDetector.close() }
-        runCatching { segmenter.close() }
         runCatching { gestureRecognizer?.close() }
         runCatching { labeler.close() }
         worker.shutdown()

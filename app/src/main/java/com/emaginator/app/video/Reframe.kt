@@ -14,6 +14,7 @@ import androidx.media3.effect.Crop
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -134,13 +135,20 @@ object Reframe {
                             }
 
                             override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                                if (cont.isActive) cont.resume(exportException.message ?: "Export failed (${exportException.errorCodeName})")
+                                android.util.Log.e("EmgReframe", "export failed (${exportException.errorCodeName})", exportException)
+                                if (cont.isActive) cont.resume(friendly(exportException))
                             }
                         })
                         .build()
                     transformer = t
                     cont.invokeOnCancellation { t.cancel(); tmp.delete() }
-                    t.start(item, tmp.absolutePath)
+                    // HDR clips (10-bit HLG / HDR10, e.g. from the phone's own camera) are tone-mapped to SDR
+                    // first: the crop and LUT work on standard-range video, and without this the encoder
+                    // refused HDR input outright.
+                    val composition = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
+                        .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+                        .build()
+                    t.start(composition, tmp.absolutePath)
                 }
                 poll.cancel()
                 r
@@ -154,8 +162,18 @@ object Reframe {
         return if (saved != null) Outcome.Saved(saved) else Outcome.Failed("Couldn't save the video")
     }
 
+    /** A short, plain-English reason for the failure (the technical one goes to the log). */
+    private fun friendly(e: ExportException): String = when (e.errorCode) {
+        ExportException.ERROR_CODE_DECODER_INIT_FAILED, ExportException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+            "This phone can't decode this video format"
+        ExportException.ERROR_CODE_ENCODER_INIT_FAILED, ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED ->
+            "This phone can't encode a video of that size; try a smaller frame"
+        ExportException.ERROR_CODE_IO_FILE_NOT_FOUND, ExportException.ERROR_CODE_IO_NO_PERMISSION -> "Couldn't read the video file"
+        else -> "Export failed (${e.errorCodeName})"
+    }
+
     /** Media3 wants the cube as ARGB ints indexed [red][green][blue]. */
-    private fun argbCube(lut: ColorLut): Array<Array<IntArray>> {
+    internal fun argbCube(lut: ColorLut): Array<Array<IntArray>> {
         val n = ColorLut.N
         val d = lut.data
         fun c(v: Float) = (v * 255f + 0.5f).toInt().coerceIn(0, 255)

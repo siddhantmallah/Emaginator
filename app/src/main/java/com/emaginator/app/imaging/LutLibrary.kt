@@ -25,6 +25,9 @@ object LutLibrary {
     private const val BUILTIN = "builtin:"
     private const val USER = "user:"
     private const val MAX_FILE_BYTES = 80L * 1024 * 1024
+    /** Limits for .zip packs: how many LUTs, and how much unpacked data in total. */
+    private const val MAX_ZIP_ENTRIES = 300
+    private const val MAX_ZIP_BYTES = 400L * 1024 * 1024
     private const val CACHE_ENTRIES = 4
     /** About 32 MB of floats; a single 129³ cube is ~25 MB. */
     private const val CACHE_FLOATS = 8_000_000
@@ -96,6 +99,62 @@ object LutLibrary {
         } catch (e: IllegalArgumentException) { throw e } catch (e: Exception) {
             throw IllegalArgumentException("Couldn't read the file")
         }
+        importBytes(context, bytes, fileName, name, input)
+    }
+
+    /**
+     * Imports what the user picked: a single .cube, or a .zip pack (as LUT sites and camera makers
+     * distribute them), in which case every .cube inside is imported. Returns what was added.
+     */
+    suspend fun importAny(context: Context, uri: Uri): List<LutEntry> = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val fileName = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "LUT"
+        val head = ByteArray(4)
+        val n = runCatching { resolver.openInputStream(uri)?.use { it.read(head) } }.getOrNull() ?: -1
+        val isZip = n == 4 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() && head[2] == 3.toByte() && head[3] == 4.toByte()
+        if (!isZip) return@withContext listOf(import(context, uri))
+        val out = ArrayList<LutEntry>()
+        var skipped = 0
+        var total = 0L
+        resolver.openInputStream(uri)?.use { raw ->
+            java.util.zip.ZipInputStream(raw.buffered()).use { zip ->
+                while (true) {
+                    val e = zip.nextEntry ?: break
+                    val path = e.name.replace('\\', '/')
+                    val leaf = path.substringAfterLast('/')
+                    // Only real .cube files; skip macOS metadata and folders. Caps keep a hostile or
+                    // broken archive from filling memory or storage.
+                    if (e.isDirectory || path.startsWith("__MACOSX/") || leaf.startsWith("._") || !leaf.lowercase().endsWith(".cube")) continue
+                    if (out.size >= MAX_ZIP_ENTRIES) { skipped++; continue }
+                    val buf = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(64 * 1024)
+                    var size = 0L
+                    var tooBig = false
+                    while (true) {
+                        val r = zip.read(chunk)
+                        if (r < 0) break
+                        size += r; total += r
+                        if (size > MAX_FILE_BYTES || total > MAX_ZIP_BYTES) { tooBig = true; break }
+                        buf.write(chunk, 0, r)
+                    }
+                    if (tooBig) { skipped++; if (total > MAX_ZIP_BYTES) break else continue }
+                    runCatching { importBytes(context, buf.toByteArray(), leaf, null, null) }
+                        .onSuccess { out += it }
+                        .onFailure { skipped++ }
+                }
+            }
+        } ?: throw IllegalArgumentException("Couldn't open the file")
+        if (out.isEmpty()) throw IllegalArgumentException(
+            if (skipped > 0) "None of the LUTs in this zip could be read" else "This zip has no .cube LUTs in it"
+        )
+        out
+    }
+
+    private suspend fun importBytes(context: Context, bytes: ByteArray, fileName: String, name: String?, input: LutInput?): LutEntry {
         val text = String(bytes, Charsets.UTF_8)
         val base = baseName(fileName)
         val cube = withContext(Dispatchers.Default) { CubeLut.parse(text, base) }
@@ -109,7 +168,7 @@ object LutLibrary {
         }
         val id = USER + key
         remember(id, if (cube.title == finalName) cube else CubeLut(finalName, cube.size, cube.data, cube.domainMin, cube.domainMax))
-        LutEntry(id, finalName, finalInput, builtIn = false)
+        return LutEntry(id, finalName, finalInput, builtIn = false)
     }
 
     /** Changes an imported LUT's input space. Built-ins are fixed; calls on them are ignored. */

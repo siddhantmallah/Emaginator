@@ -555,12 +555,19 @@ internal fun LutPanel(vm: EditorViewModel) {
         vm.lutMessage?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show(); vm.lutMessage = null }
     }
     val current = vm.state.grade.lut
+    var showSources by remember { mutableStateOf(false) }
+    if (showSources) LutSourcesDialog(onDismiss = { showSources = false }, onImport = { importer.launch(arrayOf("*/*")) })
 
     Column(Modifier.fillMaxSize()) {
         LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 LutTile("Import", selected = false, onClick = { importer.launch(arrayOf("*/*")) }) {
-                    LucideIcon(Ic.Plus, "Import a .cube LUT", size = 22.dp, tint = Palette.Accent)
+                    LucideIcon(Ic.Plus, "Import a .cube LUT or a .zip pack", size = 22.dp, tint = Palette.Accent)
+                }
+            }
+            item {
+                LutTile("Find online", selected = false, onClick = { showSources = true }) {
+                    LucideIcon(Ic.Target, "Find LUTs online", size = 20.dp)
                 }
             }
             item {

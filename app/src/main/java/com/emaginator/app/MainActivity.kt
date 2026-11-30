@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        com.emaginator.app.imaging.PersonSegmenter.init(applicationContext)
         if (savedInstanceState == null) handleIntent(intent)
         // Make sure the on-device subject segmentation model (portrait blur) is ready.
         runCatching {

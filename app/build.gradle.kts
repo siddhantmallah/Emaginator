@@ -49,7 +49,7 @@ android {
     }
 
     androidResources {
-        noCompress += "task"
+        noCompress += listOf("task", "tflite")
     }
 
     packaging {
@@ -80,8 +80,8 @@ dependencies {
     implementation(libs.androidx.media3.transformer)
     implementation(libs.androidx.media3.effect)
     implementation(libs.androidx.media3.common)
+    implementation(libs.androidx.media3.exoplayer)
     implementation(libs.mlkit.subject.segmentation)
-    implementation(libs.mlkit.selfie.segmentation)
     implementation(libs.mlkit.face.detection)
     implementation(libs.mediapipe.tasks.vision)
     implementation(libs.mlkit.image.labeling)

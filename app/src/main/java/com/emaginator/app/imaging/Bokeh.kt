@@ -4,8 +4,6 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.segmentation.Segmentation
-import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import kotlinx.coroutines.Dispatchers
@@ -86,18 +84,7 @@ object Bokeh {
         } finally { client.close() }
     }
 
-    private suspend fun selfie(bmp: Bitmap): Mask {
-        val client = Segmentation.getClient(
-            SelfieSegmenterOptions.Builder().setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE).build()
-        )
-        try {
-            val m = client.process(InputImage.fromBitmap(bmp, 0)).await()
-            val buf = m.buffer.asFloatBuffer()
-            val data = FloatArray(m.width * m.height)
-            buf.get(data)
-            return Mask(m.width, m.height, data)
-        } finally { client.close() }
-    }
+    private fun selfie(bmp: Bitmap): Mask = PersonSegmenter.segment(bmp) ?: error("person model unavailable")
 
     /**
      * Renders the depth effect. [strength] 0..1 (see [strengthFor]).

@@ -298,9 +298,11 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun importLut(uri: Uri) {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
-            runCatching { LutLibrary.import(ctx, uri) }
-                .onSuccess { e ->
-                    lutMessage = "Imported \"${e.name}\" · input ${e.input.label}"
+            runCatching { LutLibrary.importAny(ctx, uri) }
+                .onSuccess { list ->
+                    val e = list.first()
+                    lutMessage = if (list.size == 1) "Imported \"${e.name}\" · input ${e.input.label}"
+                    else "Imported ${list.size} LUTs from the pack"
                     refreshLuts()
                     selectLut(e.id)
                 }
