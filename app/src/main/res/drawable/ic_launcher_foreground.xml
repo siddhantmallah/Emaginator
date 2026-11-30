@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- lens ring -->
+    <path android:pathData="M54,30a24,24 0,1 1,-0.01 0z"
+        android:strokeColor="#FFF5F5F7" android:strokeWidth="3.5" android:fillColor="#00000000" />
+    <!-- aperture blades (hexagon) -->
+    <path android:pathData="M54,40 L66.1,47 L66.1,61 L54,68 L41.9,61 L41.9,47 Z"
+        android:fillColor="#FFFF8A3D" />
+    <path android:pathData="M54,40 L66.1,47 L54,54 Z" android:fillColor="#FFFFB27A" />
+    <path android:pathData="M41.9,61 L54,54 L54,68 Z" android:fillColor="#FFE0702A" />
+    <!-- glint -->
+    <path android:pathData="M70,36a2.5,2.5 0,1 1,-0.01 0z" android:fillColor="#CCFFFFFF" />
+</vector>
