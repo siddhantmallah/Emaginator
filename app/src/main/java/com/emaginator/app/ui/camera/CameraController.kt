@@ -345,6 +345,53 @@ class CameraController(
     // ------------------------------------------------------------------ the phone's own Night / Portrait
 
     private var extensions: ExtensionsManager? = null
+    /** Cameras that can shoot at full sensor resolution (found once per camera session). */
+    var hiResTargets by mutableStateOf<List<HiResCapture.Target>?>(null); private set
+    /** Photo mode saves full-sensor pictures (slower; see [HiResCapture]). Remembered. */
+    var hiRes by mutableStateOf(prefs.getBoolean("hi_res", false)); private set
+
+    fun switchHiRes(on: Boolean) { hiRes = on; prefs.edit().putBoolean("hi_res", on).apply() }
+
+    /** Photo mode merges a short burst into a ~24 MP picture (where full-sensor capture isn't available). Remembered. */
+    var superRes by mutableStateOf(prefs.getBoolean("super_res", false)); private set
+
+    fun switchSuperRes(on: Boolean) { superRes = on; prefs.edit().putBoolean("super_res", on).apply() }
+
+    /** The full-sensor camera for the lens in use, or null when there isn't one (front, 2x crop, other modes). */
+    fun hiResTarget(): HiResCapture.Target? {
+        val ts = hiResTargets ?: return null
+        if (front || mode != CameraMode.Photo) return null
+        boundDirectId?.let { id -> ts.firstOrNull { it.id == id }?.let { return it } }
+        val lens = activeStop()?.lens ?: return null
+        // A digital crop (e.g. 2x on the main lens) isn't a real lens: full-sensor capture would undo it.
+        if (lens.zoomRatio != null && kotlin.math.abs(zoom - lens.zoomRatio) > 0.15f) return null
+        return ts.filter { it.eqMm != null }.minByOrNull { kotlin.math.abs(it.eqMm!! - lens.eqFocalMm) }
+            ?.takeIf { kotlin.math.abs(it.eqMm!! - lens.eqFocalMm) / lens.eqFocalMm < 0.2f }
+    }
+
+    /**
+     * One full-sensor photo: CameraX lets go of the camera, [HiResCapture] takes the shot, and the normal
+     * session (lens and zoom) is restored afterwards. Returns the saved picture, or null on failure.
+     */
+    suspend fun captureHiRes(lensModel: String?, onProgress: (Int) -> Unit): android.net.Uri? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        val t = hiResTarget() ?: return null
+        val device = when (targetRotation) { Surface.ROTATION_90 -> 270; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 90; else -> 0 }
+        val rot = HiResCapture.jpegRotation(context, t.id, device)
+        val z = zoom
+        val direct = boundDirectId
+        provider?.unbindAll()
+        camera = null
+        return try {
+            HiResCapture.capture(context, t, rot, lensModel, onProgress)
+        } catch (e: Throwable) {
+            Log.w("EmgHiRes", "hi-res capture failed", e)
+            null
+        } finally {
+            rebind(direct)
+            zoomTo(z)
+        }
+    }
     private val vendorPrefKey = "prefer_vendor"
     /** Use the phone maker's Night and Portrait processing when the phone offers it to apps. */
     var preferVendor by mutableStateOf(prefs.getBoolean(vendorPrefKey, true)); private set
@@ -568,6 +615,13 @@ class CameraController(
                 .onFailure { Log.w("EmgCam", "camera extensions unavailable", it) }
                 .getOrNull()
         }
+        extensions?.let { e ->
+            val names = mapOf(ExtensionMode.AUTO to "AUTO", ExtensionMode.HDR to "HDR", ExtensionMode.NIGHT to "NIGHT",
+                ExtensionMode.BOKEH to "BOKEH", ExtensionMode.FACE_RETOUCH to "FACE_RETOUCH")
+            val back = names.filter { (m, _) -> runCatching { e.isExtensionAvailable(CameraSelector.DEFAULT_BACK_CAMERA, m) }.getOrDefault(false) }.values
+            Log.i("EmgCam", "phone extensions (back camera): $back")
+        }
+        if (hiResTargets == null) hiResTargets = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { HiResCapture.probe(context) }
         rebind()
     }
 
@@ -636,7 +690,9 @@ class CameraController(
      * on the old build may work now) or when asked from settings.
      */
     fun resetCaptureFallbacks(force: Boolean = false) {
-        val build = Build.FINGERPRINT
+        // A system update or a new app version may fix what failed before, so both give setups another chance.
+        val installed = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime }.getOrDefault(0L)
+        val build = Build.FINGERPRINT + "#" + installed
         if (!force && prefs.getString("build", null) == build) return
         val e = prefs.edit()
         prefs.all.keys.filter { it.startsWith("bad_") || it.startsWith("strikes_") }.forEach { e.remove(it) }
@@ -699,6 +755,12 @@ class CameraController(
         videoResolution = null
         torch = false
         val camId = info?.let { runCatching { Camera2CameraInfo.from(it).cameraId }.getOrNull() }
+        info?.let { i -> runCatching {
+            val map = Camera2CameraInfo.from(i).getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val normal = map?.getOutputSizes(ImageFormat.JPEG)?.maxByOrNull { it.width.toLong() * it.height }
+            val high = map?.getHighResolutionOutputSizes(ImageFormat.JPEG)?.sortedByDescending { it.width.toLong() * it.height }?.take(3)
+            Log.i("EmgCam", "camera $camId jpeg max=$normal highRes=$high")
+        } }
         // The phone's own Night / Portrait processing works on the standard front or back camera only.
         val extMode = extensionFor(mode)
         val ext = extensions
@@ -724,9 +786,10 @@ class CameraController(
         // Best setup first, skipping any this phone has already refused to shoot with.
         val attempts = buildList {
             if (canUltra && canZsl) add(Setup(true, Timing.ZeroLag))
-            // Quality before Fast: the fast path gets the ISP's softer processing.
-            if (canUltra) add(Setup(true, Timing.Quality))
+            // A responsive shutter matters more than the HDR gain map: zero lag without Ultra HDR comes
+            // before Ultra HDR's slow "quality" capture (measured 1.5 s from press to picture on an S-series).
             if (canZsl) add(Setup(false, Timing.ZeroLag))
+            if (canUltra) add(Setup(true, Timing.Quality))
             add(Setup(false, if (mode == CameraMode.Night) Timing.Fast else Timing.Quality))
         }.filter { !prefs.getBoolean(badKey(camId, it), false) }
             .ifEmpty { listOf(Setup(false, Timing.Quality)) }
@@ -912,6 +975,7 @@ class CameraController(
         val camId = boundCameraId
         cap.flashMode = if (hasFlash) flashMode else ImageCapture.FLASH_MODE_OFF
         val vendor = vendorProcessing
+        val pressedAt = System.currentTimeMillis()
         if (vendor) main.post { processing = 0 }
         cap.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
             // The phone's Night mode takes a few seconds to merge; it reports how far along it is.
@@ -920,6 +984,7 @@ class CameraController(
             }
 
             override fun onCaptureSuccess(image: ImageProxy) {
+                Log.i("EmgCam", "capture delivered in ${System.currentTimeMillis() - pressedAt} ms (${image.width}x${image.height}, vendor=$vendor)")
                 if (vendor) main.post { processing = null }
                 val raw = image.toRaw()
                 if (raw != null) clearStrikes(setup, camId)

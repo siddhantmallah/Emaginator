@@ -105,7 +105,7 @@ class ColorLut private constructor(val data: FloatArray) {
             }
 
             val n = a.natural
-            val warm = a.warmth + 0.035f * n
+            val warm = a.warmth
             val wr = 1f + 0.20f * warm + 0.04f * a.tint
             val wg = 1f - 0.09f * a.tint
             val wb = 1f - 0.20f * warm + 0.04f * a.tint

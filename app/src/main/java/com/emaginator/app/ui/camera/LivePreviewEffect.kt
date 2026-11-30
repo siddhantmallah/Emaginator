@@ -145,7 +145,7 @@ object LivePreviewEffect {
         val cm = ColorMatrix()
         val sat = if (a.mono > 0.5f) 0f else (1f + a.saturation + a.vibrance * 0.6f).coerceAtLeast(0f)
         cm.setSaturation(sat)
-        val warm = a.warmth + 0.035f * a.natural
+        val warm = a.warmth
         cm.postConcat(ColorMatrix(floatArrayOf(
             1f + 0.12f * warm, 0f, 0f, 0f, 0f,
             0f, 1f - 0.05f * a.tint, 0f, 0f, 0f,

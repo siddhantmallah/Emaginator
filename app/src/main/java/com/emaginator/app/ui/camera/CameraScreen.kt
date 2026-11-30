@@ -210,12 +210,23 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
     val haze = rememberHazeState()
 
     // The camera opens the way you left it: mode, look, flash, timer, grid, frame and the smart options.
-    val uiPrefs = remember { context.getSharedPreferences("emg_camera_ui", Context.MODE_PRIVATE) }
+    val uiPrefs = remember {
+        context.getSharedPreferences("emg_camera_ui", Context.MODE_PRIVATE).also { p ->
+            // One-time move to the calmer defaults: the camera's own picture (Original), no scene
+            // re-processing, no grid / tips / scene badge, and the phone's own portrait blur.
+            if (!p.getBoolean("defaults_v2", false)) {
+                p.edit().putString("look", Looks.Original.id).putBoolean("autoScene", false)
+                    .putBoolean("tips", false).putString("grid", GridStyle.Off.name).remove("lut")
+                    .putBoolean("defaults_v2", true).apply()
+                context.getSharedPreferences("emg_camera", Context.MODE_PRIVATE).edit().putBoolean("prefer_vendor", true).apply()
+            }
+        }
+    }
     var flashMode by rememberSaveable { mutableIntStateOf(uiPrefs.getInt("flash", ImageCapture.FLASH_MODE_OFF)) }
     var timer by rememberSaveable { mutableIntStateOf(uiPrefs.getInt("timer", 0)) }
-    var grid by rememberSaveable { mutableStateOf(enumOr(uiPrefs.getString("grid", null), GridStyle.Thirds)) }
+    var grid by rememberSaveable { mutableStateOf(enumOr(uiPrefs.getString("grid", null), GridStyle.Off)) }
     var aspect by rememberSaveable { mutableStateOf(enumOr(uiPrefs.getString("aspect", null), CameraAspect.Classic)) }
-    var lookId by rememberSaveable { mutableStateOf(uiPrefs.getString("look", null) ?: Looks.Natural.id) }
+    var lookId by rememberSaveable { mutableStateOf(uiPrefs.getString("look", null) ?: Looks.Original.id) }
     // A LUT from the library (built-in cinema looks or your imported .cube files), shown live and baked into photos.
     var lutId by rememberSaveable { mutableStateOf(uiPrefs.getString("lut", null)) }
     var lutApplied by remember { mutableStateOf<com.emaginator.app.imaging.AppliedLut?>(null) }
@@ -225,8 +236,8 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
         lutApplied = lutId?.let { com.emaginator.app.imaging.LutLibrary.applied(context, it) }
         if (lutId != null && lutApplied == null) lutId = null
     }
-    var autoScene by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("autoScene", true)) }
-    var tipsOn by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("tips", true)) }
+    var autoScene by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("autoScene", false)) }
+    var tipsOn by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("tips", false)) }
     var bestShot by rememberSaveable { mutableStateOf(false) }
     var palm by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("palm", false)) }
     var peaking by rememberSaveable { mutableStateOf(true) }
@@ -238,6 +249,7 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
     var crispness by rememberSaveable { mutableIntStateOf(uiPrefs.getInt("crispness", 1)) }
     var manualLook by rememberSaveable { mutableStateOf(false) }
     var pinchZoom by remember { mutableFloatStateOf(1f) }
+    var looksOpen by remember { mutableStateOf(false) }
     val look = Looks.byId(lookId)
 
     var ev by remember { mutableFloatStateOf(0f) }
@@ -446,8 +458,69 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
         if (!started) Toast.makeText(appCtx, "Video isn't ready yet", Toast.LENGTH_SHORT).show()
     }
 
+    /**
+     * Super-resolution shot: a quick burst while you hold still, merged into one larger, more detailed
+     * picture. Developing continues if you leave the camera.
+     */
+    fun fireSuperRes() {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) sound?.play(MediaActionSound.SHUTTER_CLICK)
+        lastShotAt = System.currentTimeMillis()
+        val s = ShotSpec(
+            mirror = false, aspect = aspect, look = look, autoScene = autoScene, mode = mode,
+            lensModel = ctrl.activeStop()?.lens?.description, crispness = crispness, lut = lutApplied, superRes = true,
+        )
+        val appCtx = context.applicationContext
+        shooting = true
+        pending++
+        scope.launch {
+            val burst = try {
+                ctrl.captureBurst(com.emaginator.app.imaging.SuperRes.FRAMES, executor)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                pending--; shooting = false; ctrl.processing = null
+                throw e
+            }
+            shooting = false
+            developScope.launch {
+                val res = runCatching {
+                    CapturePipeline.developSuperRes(appCtx, burst, s) { p -> developScope.launch { ctrl.processing = p } }
+                }.onFailure { android.util.Log.e("EmgCam", "super-res failed", it) }.getOrNull()
+                ctrl.processing = null
+                saved(res, appCtx)
+                pending--
+            }
+        }
+    }
+
+    /** Full-sensor shot: the viewfinder pauses for a moment while the camera reads out the whole sensor. */
+    fun fireHiRes() {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) sound?.play(MediaActionSound.SHUTTER_CLICK)
+        lastShotAt = System.currentTimeMillis()
+        val appCtx = context.applicationContext
+        val lens = ctrl.activeStop()?.lens?.description
+        shooting = true
+        pending++
+        scope.launch {
+            ctrl.processing = 5
+            val uri = ctrl.captureHiRes(lens) { p -> ctrl.processing = p }
+            ctrl.processing = null
+            shooting = false
+            if (uri != null) {
+                lastUri = uri; lastIsVideo = false
+                lastThumb = com.emaginator.app.imaging.BitmapIO.decode(appCtx, uri, 240)
+                Toast.makeText(appCtx, "Saved at full resolution", Toast.LENGTH_SHORT).show()
+            } else Toast.makeText(appCtx, "Full-resolution capture isn't available here; try 12 MP", Toast.LENGTH_LONG).show()
+            pending--
+        }
+    }
+
     fun fire() {
         if (mode == CameraMode.Video) { toggleRecording(); return }
+        if (mode == CameraMode.Photo && ctrl.hiRes && ctrl.hiResTarget() != null) { fireHiRes(); return }
+        if (mode == CameraMode.Photo && ctrl.superRes && !ctrl.front && ctrl.hiResTarget() == null) { fireSuperRes(); return }
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) sound?.play(MediaActionSound.SHUTTER_CLICK)
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -732,13 +805,28 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
                 )
             } else if (mode == CameraMode.Pro) {
                 ProPanel(ctrl)
-            } else LookStrip(
+            } else if (looksOpen) LookStrip(
                 selected = if (lutId != null) null else lookId,
-                onSelect = { lookId = it; lutId = null; manualLook = true },
+                onSelect = { lookId = it; lutId = null; manualLook = true; looksOpen = false },
                 luts = lutEntries, selectedLut = lutId,
                 // A LUT is a complete grade on its own, so the look underneath goes back to Original.
-                onSelectLut = { id -> lutId = id; lookId = Looks.Original.id; manualLook = true },
-            )
+                onSelectLut = { id -> lutId = id; lookId = Looks.Original.id; manualLook = true; looksOpen = false },
+            ) else {
+                // Collapsed: one chip saying what's applied; tap to choose another.
+                val current = lutId?.let { id -> lutEntries.firstOrNull { it.id == id }?.name } ?: look.name
+                Row(
+                    Modifier.glass(RoundedCornerShape(50)).pressable({ looksOpen = true }).padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LucideIcon(Ic.Palette, null, size = 14.dp, tint = if (lookId == Looks.Original.id && lutId == null) Palette.TextDim else Palette.Accent)
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        "LOOK  ·  " + current.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp, fontWeight = FontWeight.SemiBold),
+                        color = Palette.Text,
+                    )
+                }
+            }
         }
     }
 
@@ -785,8 +873,19 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
             grid = grid, onGrid = { grid = GridStyle.entries[(grid.ordinal + 1) % GridStyle.entries.size] },
             aspect = aspect, onAspect = { aspect = CameraAspect.entries[(aspect.ordinal + 1) % CameraAspect.entries.size] },
             smartActive = bestShot || palm, onSmart = { smartMenu = !smartMenu },
-            ultraHdr = ctrl.ultraHdr && mode != CameraMode.Video,
+            ultraHdr = ctrl.ultraHdr && mode != CameraMode.Video && !(ctrl.hiRes && ctrl.hiResTarget() != null),
             showAspect = mode != CameraMode.Video,
+            // Resolution switch: full-sensor capture where the phone allows it, otherwise multi-frame super-res.
+            hiResLabel = ctrl.hiResTarget()?.let { "${HiResCapture.megapixels(it)} MP" }
+                ?: if (mode == CameraMode.Photo && !ctrl.front) "24 MP" else null,
+            hiResOn = if (ctrl.hiResTarget() != null) ctrl.hiRes else ctrl.superRes,
+            onHiRes = {
+                if (ctrl.hiResTarget() != null) ctrl.switchHiRes(!ctrl.hiRes)
+                else {
+                    ctrl.switchSuperRes(!ctrl.superRes)
+                    if (ctrl.superRes) Toast.makeText(context, "24 MP: hold still for a second while it merges several frames", Toast.LENGTH_SHORT).show()
+                }
+            },
         )
     }
     val smartPanel: @Composable (Modifier) -> Unit = { mod ->
@@ -1210,6 +1309,7 @@ private fun CameraToolbar(
     smartActive: Boolean, onSmart: () -> Unit,
     ultraHdr: Boolean = false,
     showAspect: Boolean = true,
+    hiResLabel: String? = null, hiResOn: Boolean = false, onHiRes: () -> Unit = {},
 ) {
     val items: @Composable () -> Unit = {
         ToolButton(
@@ -1237,6 +1337,18 @@ private fun CameraToolbar(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = if (aspect == CameraAspect.Classic) Palette.Text else Palette.Accent,
             )
+        }
+        if (hiResLabel != null) {
+            Box(
+                Modifier.height(36.dp).widthIn(min = 44.dp).clip(RoundedCornerShape(50)).pressable(onHiRes).padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (hiResOn) hiResLabel else "12 MP",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (hiResOn) Palette.Accent else Palette.Text,
+                )
+            }
         }
         ToolButton(Ic.Sparkles, null, active = smartActive, desc = "Smart features", onClick = onSmart)
         if (ultraHdr) {

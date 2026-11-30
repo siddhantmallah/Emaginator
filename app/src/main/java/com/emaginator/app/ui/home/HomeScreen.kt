@@ -177,6 +177,7 @@ fun HomeScreen(onOpenCamera: () -> Unit, onEditPhoto: (Uri) -> Unit, onReframeVi
                         onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                     )
 
+
                     if (recent.isNotEmpty()) {
                         Spacer(Modifier.height(24.dp))
                         Text(
@@ -311,8 +312,8 @@ private fun LensHero(set: LensSet, modifier: Modifier) {
             val x = c.x + cos(a) * (r * 0.835f); val y = c.y + sin(a) * (r * 0.835f) + paint.textSize / 3
             drawContext.canvas.nativeCanvas.drawText(s, x, y, paint)
         }
-        val brand = android.graphics.Paint(paint).apply { color = android.graphics.Color.argb(150, 255, 138, 61); textSize = r * 0.055f }
-        drawContext.canvas.nativeCanvas.drawText("EMAGINATOR · NATURAL COLOUR", c.x, c.y + r * 0.86f, brand)
+        val brand = android.graphics.Paint(paint).apply { color = android.graphics.Color.argb(170, 57, 255, 20); textSize = r * 0.055f }
+        drawContext.canvas.nativeCanvas.drawText("EMAGINATOR · TRUE COLOUR", c.x, c.y + r * 0.86f, brand)
 
         // Glass
         val glassR = r * 0.70f
@@ -324,7 +325,7 @@ private fun LensHero(set: LensSet, modifier: Modifier) {
             glassR * 0.6f, Offset(c.x - glassR * 0.35f, c.y - glassR * 0.4f),
         )
         drawCircle(
-            Brush.radialGradient(listOf(Color(0x44FF8A3D), Color.Transparent), Offset(c.x + glassR * 0.4f, c.y + glassR * 0.35f), glassR * 0.5f),
+            Brush.radialGradient(listOf(Color(0x4439FF14), Color.Transparent), Offset(c.x + glassR * 0.4f, c.y + glassR * 0.35f), glassR * 0.5f),
             glassR * 0.5f, Offset(c.x + glassR * 0.4f, c.y + glassR * 0.35f),
         )
         drawCircle(Color.White.copy(alpha = 0.7f), glassR * 0.05f, Offset(c.x - glassR * 0.42f, c.y - glassR * 0.46f))

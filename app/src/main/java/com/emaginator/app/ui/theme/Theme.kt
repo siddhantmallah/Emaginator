@@ -28,8 +28,8 @@ val InterFamily = FontFamily(
 object Palette {
     val Ink = Color(0xFF07080B)
     val Graphite = Color(0xFF12141A)
-    val Accent = Color(0xFFFF8A3D)       // warm signature orange
-    val AccentSoft = Color(0xFFFFB27A)
+    val Accent = Color(0xFF39FF14)       // neon green signature
+    val AccentSoft = Color(0xFF9DFF8A)
     val Text = Color(0xFFF5F5F7)
     val TextDim = Color(0xB3F5F5F7)
     val TextFaint = Color(0x73F5F5F7)

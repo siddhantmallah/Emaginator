@@ -81,7 +81,8 @@ object Looks {
     )
 
     val all = listOf(Original, Natural, Vivid, Portrait, Warm400, Chrome64, Tungsten800, Mono400, Golden, Nordic, Film, Mono, Noir, XRay)
-    val camera = listOf(Natural, Vivid, Warm400, Chrome64, Tungsten800, Mono400, Portrait, Golden, Nordic, Film, Mono, Noir, XRay, Original)
+    // Original (straight from the camera) first, then the colour looks, then film and black & white.
+    val camera = listOf(Original, Natural, Vivid, Warm400, Chrome64, Tungsten800, Mono400, Portrait, Golden, Nordic, Film, Mono, Noir, XRay)
     val film = setOf(Warm400.id, Chrome64.id, Tungsten800.id, Mono400.id, Film.id)
 
     fun byId(id: String) = all.firstOrNull { it.id == id } ?: Natural

@@ -55,6 +55,8 @@ class ShotSpec(
     val vendor: Boolean = false,
     /** A LUT from the library, applied after the look. */
     val lut: com.emaginator.app.imaging.AppliedLut? = null,
+    /** Several frames merged into one larger, more detailed picture ([com.emaginator.app.imaging.SuperRes]). */
+    val superRes: Boolean = false,
 ) {
     /** Original look, no scene enhance, plain photo: keep the sensor JPEG byte-for-byte. */
     val pure get() = lut == null && (mode == CameraMode.Photo || mode == CameraMode.Pro || vendor) && look.adjustments == com.emaginator.app.imaging.Adjustments.None && !autoScene && aspect == CameraAspect.Classic && !mirror
@@ -70,10 +72,12 @@ object CapturePipeline {
 
     data class Result(val uri: Uri?, val thumbnail: Bitmap?, val note: String? = null)
 
-    private fun tuning(mode: CameraMode, scene: AutoEnhance.Analysis?, digitalZoom: Float, crispness: Int, vendor: Boolean): Adjustments {
+    private fun tuning(mode: CameraMode, scene: AutoEnhance.Analysis?, digitalZoom: Float, crispness: Int, vendor: Boolean, superRes: Boolean = false): Adjustments {
         // The phone's Night / Portrait output is already merged, denoised and sharpened: touching its
         // detail again would only undo that work. At most a light scene correction is added.
         if (vendor) return scene?.let { AutoEnhance.enhance(it) * 0.25f } ?: Adjustments.None
+        // A merged burst is already clean and sharpened: no extra noise reduction or softening.
+        if (superRes) return scene?.let { AutoEnhance.enhance(it) * 0.35f } ?: Adjustments.None
         // Measured vs the stock app over 4 pairs: full ISP sharpness ran 1.4–1.6× its detail,
         // 0.67× ran 0.6×; "natural" sits between, "soft" and "crisp" bracket it.
         val soften = when (crispness) { 0 -> 0.33f; 2 -> 0f; else -> 0.18f }
@@ -112,6 +116,13 @@ object CapturePipeline {
     })
 
     suspend fun develop(context: Context, raw: RawCapture, spec: ShotSpec): Result = lock.withLock {
+        val t0 = System.currentTimeMillis()
+        try { developInner(context, raw, spec) } finally {
+            Log.i("EmgCam", "developed mode=${spec.mode} pure=${spec.pure} in ${System.currentTimeMillis() - t0} ms")
+        }
+    }
+
+    private suspend fun developInner(context: Context, raw: RawCapture, spec: ShotSpec): Result = run {
         withContext(Dispatchers.Default) {
             if (spec.pure && raw.jpeg != null) {
                 val uri = BitmapIO.saveOriginal(context, raw.jpeg, raw.rotationDegrees, spec.lensModel)
@@ -125,6 +136,18 @@ object CapturePipeline {
             val exif = raw.jpeg?.let { runCatching { ExifInterface(ByteArrayInputStream(it)) }.getOrNull() }
             val decoded = raw.jpeg?.let { decode(it) } ?: raw.fallback ?: return@withContext Result(null, null)
             finish(context, decoded, raw.rotationDegrees, exif, spec)
+        }
+    }
+
+    /** Super-resolution: merge the burst onto a 1.4× grid (about 24 MP from 12.5 MP frames), then finish as usual. */
+    suspend fun developSuperRes(context: Context, frames: List<RawCapture>, spec: ShotSpec, onProgress: (Int) -> Unit): Result = lock.withLock {
+        withContext(Dispatchers.Default) {
+            val bytes = frames.mapNotNull { it.jpeg }
+            if (bytes.isEmpty()) return@withContext Result(null, null)
+            val exif = runCatching { ExifInterface(ByteArrayInputStream(bytes[0])) }.getOrNull()
+            val merged = com.emaginator.app.imaging.SuperRes.develop(bytes) { p -> onProgress(50 + p * 45 / 100) }
+                ?: return@withContext Result(null, null)
+            finish(context, merged, frames[0].rotationDegrees, exif, spec)
         }
     }
 
@@ -166,8 +189,10 @@ object CapturePipeline {
 
         val wantScene = spec.mode != CameraMode.Pro && (spec.autoScene || (spec.mode == CameraMode.Night && !spec.vendor))
         val scene = if (wantScene) AutoEnhance.analyze(bmp) else null
-        val adj = spec.look.adjustments + tuning(spec.mode, scene, spec.digitalZoom, spec.crispness, spec.vendor)
-        val developed = ImageEngine.process(bmp, adj, com.emaginator.app.imaging.Grade(lut = spec.lut))
+        val adj = spec.look.adjustments + tuning(spec.mode, scene, spec.digitalZoom, spec.crispness, spec.vendor, spec.superRes)
+        val grade = com.emaginator.app.imaging.Grade(lut = spec.lut)
+        // Nothing to apply (Original, no LUT): skip the per-pixel pass entirely, which is the slow part.
+        val developed = if (adj.clamped() == Adjustments.None && grade.isIdentity) bmp else ImageEngine.process(bmp, adj, grade)
         // The gain map was made for the unedited frame. Over a blurred background it would put sharp,
         // glowing highlights back on HDR screens, and it re-adds colour to a black-and-white look, so
         // those shots are saved as SDR.
