@@ -31,6 +31,17 @@
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="subject_segment" />
 
+        <!-- No usage reporting: ML Kit queues SDK usage logs for Google's Firebase logging endpoint. Removing
+             the only upload backend keeps every event on the phone (the queue is simply never sent). -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="backend:com.google.android.datatransport.cct.CctBackendFactory"
+                tools:node="remove" />
+        </service>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

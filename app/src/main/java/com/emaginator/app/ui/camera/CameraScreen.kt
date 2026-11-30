@@ -80,6 +80,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -205,22 +209,33 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
     val haptic = LocalHapticFeedback.current
     val haze = rememberHazeState()
 
-    var flashMode by rememberSaveable { mutableIntStateOf(ImageCapture.FLASH_MODE_OFF) }
-    var timer by rememberSaveable { mutableIntStateOf(0) }
-    var grid by rememberSaveable { mutableStateOf(GridStyle.Thirds) }
-    var aspect by rememberSaveable { mutableStateOf(CameraAspect.Classic) }
-    var lookId by rememberSaveable { mutableStateOf(Looks.Natural.id) }
-    var autoScene by rememberSaveable { mutableStateOf(true) }
-    var tipsOn by rememberSaveable { mutableStateOf(true) }
+    // The camera opens the way you left it: mode, look, flash, timer, grid, frame and the smart options.
+    val uiPrefs = remember { context.getSharedPreferences("emg_camera_ui", Context.MODE_PRIVATE) }
+    var flashMode by rememberSaveable { mutableIntStateOf(uiPrefs.getInt("flash", ImageCapture.FLASH_MODE_OFF)) }
+    var timer by rememberSaveable { mutableIntStateOf(uiPrefs.getInt("timer", 0)) }
+    var grid by rememberSaveable { mutableStateOf(enumOr(uiPrefs.getString("grid", null), GridStyle.Thirds)) }
+    var aspect by rememberSaveable { mutableStateOf(enumOr(uiPrefs.getString("aspect", null), CameraAspect.Classic)) }
+    var lookId by rememberSaveable { mutableStateOf(uiPrefs.getString("look", null) ?: Looks.Natural.id) }
+    // A LUT from the library (built-in cinema looks or your imported .cube files), shown live and baked into photos.
+    var lutId by rememberSaveable { mutableStateOf(uiPrefs.getString("lut", null)) }
+    var lutApplied by remember { mutableStateOf<com.emaginator.app.imaging.AppliedLut?>(null) }
+    var lutEntries by remember { mutableStateOf<List<com.emaginator.app.imaging.LutEntry>>(emptyList()) }
+    LaunchedEffect(Unit) { lutEntries = com.emaginator.app.imaging.LutLibrary.list(context) }
+    LaunchedEffect(lutId) {
+        lutApplied = lutId?.let { com.emaginator.app.imaging.LutLibrary.applied(context, it) }
+        if (lutId != null && lutApplied == null) lutId = null
+    }
+    var autoScene by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("autoScene", true)) }
+    var tipsOn by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("tips", true)) }
     var bestShot by rememberSaveable { mutableStateOf(false) }
-    var palm by rememberSaveable { mutableStateOf(false) }
+    var palm by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("palm", false)) }
     var peaking by rememberSaveable { mutableStateOf(true) }
     var fNumber by rememberSaveable { mutableFloatStateOf(2f) }
     var smartMenu by remember { mutableStateOf(false) }
     // Off by default: the scene badge still suggests a look, but only a tap applies it. Silently
     // swapping in a film look because an image label changed made photos unpredictable.
     var sceneOptimizer by rememberSaveable { mutableStateOf(false) }
-    var crispness by rememberSaveable { mutableIntStateOf(1) }
+    var crispness by rememberSaveable { mutableIntStateOf(uiPrefs.getInt("crispness", 1)) }
     var manualLook by rememberSaveable { mutableStateOf(false) }
     var pinchZoom by remember { mutableFloatStateOf(1f) }
     val look = Looks.byId(lookId)
@@ -257,7 +272,16 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
         }
     }
     val assistant = remember { SceneAssistant(context.applicationContext) }
-    val ctrl = remember { CameraController(context, lifecycleOwner) }
+    val ctrl = remember {
+        CameraController(context, lifecycleOwner, startMode = enumOr(uiPrefs.getString("mode", null), CameraMode.Photo))
+    }
+    LaunchedEffect(flashMode, timer, grid, aspect, lookId, autoScene, tipsOn, palm, crispness, ctrl.mode, lutId) {
+        uiPrefs.edit()
+            .putInt("flash", flashMode).putInt("timer", timer).putString("grid", grid.name).putString("aspect", aspect.name)
+            .putString("look", lookId).putBoolean("autoScene", autoScene).putBoolean("tips", tipsOn)
+            .putBoolean("palm", palm).putInt("crispness", crispness).putString("mode", ctrl.mode.name).putString("lut", lutId)
+            .apply()
+    }
     // Shared and never shut down: a capture still in flight when you leave the camera must be able to
     // deliver its result, or the saving spinner would wait for it forever.
     val executor = CameraMemory.executor
@@ -315,7 +339,15 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
         while (true) {
             delay(if (assistant.wantPortraitMask || assistant.wantGestures) 150L else 260L)
             if (!assistant.ready || ctrl.camera == null) continue
-            val frame = runCatching { previewView.bitmap }.getOrNull() ?: continue
+            // A small copy scaled on the GPU (the analysis works at <= 640 px anyway). Copying the full-size
+            // viewfinder several times a second on the main thread was a steady source of stutter.
+            val frame = runCatching {
+                val tv = previewView.getChildAt(0) as? android.view.TextureView
+                if (tv != null && tv.width > 0 && tv.height > 0) {
+                    val k = 640f / maxOf(tv.width, tv.height)
+                    if (k < 1f) tv.getBitmap((tv.width * k).toInt(), (tv.height * k).toInt()) else tv.bitmap
+                } else previewView.bitmap
+            }.getOrNull() ?: continue
             assistant.submit(frame)
         }
     }
@@ -339,16 +371,17 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
     val ownPortrait = mode == CameraMode.Portrait && !ctrl.vendorProcessing
     val liveMask = if (ownPortrait) assistant.portraitMask else null
     val liveBlur = if (ownPortrait) Bokeh.strengthFor(fNumber) * 0.022f else 0f
-    LaunchedEffect(lookId, showPeaking, liveMask, liveBlur, mode) {
+    LaunchedEffect(lookId, showPeaking, liveMask, liveBlur, mode, lutApplied) {
         // Video is recorded straight from the camera, without a look, so preview it that way too.
         val liveAdj = if (mode == CameraMode.Video) com.emaginator.app.imaging.Adjustments.None else look.adjustments
-        LivePreviewEffect.apply(previewView, liveAdj, showPeaking, liveMask, liveBlur)
+        val liveGrade = if (mode == CameraMode.Video) com.emaginator.app.imaging.Grade.None else com.emaginator.app.imaging.Grade(lut = lutApplied)
+        LivePreviewEffect.apply(previewView, liveAdj, showPeaking, liveMask, liveBlur, liveGrade)
     }
     DisposableEffect(previewView) {
         val l = View.OnLayoutChangeListener { v, l, t, r, b, ol, ot, or, ob ->
             if (r - l != or - ol || b - t != ob - ot) {
                 (v.getTag(com.emaginator.app.R.id.tag_preview_look) as? LivePreviewEffect.Look)
-                    ?.let { LivePreviewEffect.apply(v, it.adj, it.peaking, it.mask, it.blur) }
+                    ?.let { LivePreviewEffect.apply(v, it.adj, it.peaking, it.mask, it.blur, it.grade) }
             }
         }
         previewView.addOnLayoutChangeListener(l)
@@ -370,6 +403,7 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
         lensModel = ctrl.activeStop()?.lens?.description,
         bokeh = if (mode == CameraMode.Portrait && !ctrl.vendorProcessing) Bokeh.strengthFor(fNumber) else 0f,
         vendor = ctrl.vendorProcessing,
+        lut = lutApplied,
         crispness = crispness,
         // Zoom beyond the native ratio of the lens in use is a crop (e.g. 2× on the main lens).
         digitalZoom = run {
@@ -507,7 +541,8 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
         }
     }
 
-    val tip = if (tipsOn) assistant.tip(mode, ctrl.zoom, lookId, ctrl.front, ctrl.macroSuggested) else null
+    // Scene stats change several times a second; derivedStateOf only recomposes when the tip itself changes.
+    val tip by remember { derivedStateOf { if (tipsOn) assistant.tip(ctrl.mode, ctrl.zoom, lookId, ctrl.front, ctrl.macroSuggested) else null } }
 
     // ---------------------------------------------------------------- UI pieces
     val previewArea: @Composable (Modifier) -> Unit = { mod ->
@@ -517,7 +552,7 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
                 modifier = Modifier.fillMaxSize().hazeSource(haze),
             )
             FrameOverlay(
-                aspect = if (mode == CameraMode.Video) CameraAspect.Classic else aspect, grid = grid, roll = assistant.roll,
+                aspect = if (mode == CameraMode.Video) CameraAspect.Classic else aspect, grid = grid, roll = { assistant.roll },
                 faces = if (tipsOn || bestShot) assistant.faces else emptyList(),
                 showTarget = tipsOn, modifier = Modifier.fillMaxSize(),
             )
@@ -534,11 +569,15 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
                         // Two-finger pinch: track our own target so fast pinches don't fight the
                         // camera's (slightly delayed) zoom state.
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
+                            val first = awaitFirstDown(requireUnconsumed = false)
                             pinchZoom = ctrl.zoom
+                            var multi = false
+                            var last = first.position
                             do {
                                 val event = awaitPointerEvent()
                                 val pressed = event.changes.count { it.pressed }
+                                if (pressed == 1) event.changes.firstOrNull { it.id == first.id }?.let { last = it.position }
+                                if (pressed >= 2) multi = true
                                 if (pressed >= 2) {
                                     val z = event.calculateZoom()
                                     if (z != 1f) {
@@ -548,6 +587,14 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
                                     }
                                 }
                             } while (event.changes.any { it.pressed })
+                            // A clear sideways swipe with one finger switches to the next / previous mode.
+                            val dx = last.x - first.position.x
+                            val dy = last.y - first.position.y
+                            if (!multi && focusPoint == null && abs(dx) > 90.dp.toPx() && abs(dx) > 2.2f * abs(dy) && !ctrl.isRecording) {
+                                val modes = ctrl.availableModes
+                                val i = modes.indexOf(ctrl.mode) + if (dx < 0) 1 else -1
+                                modes.getOrNull(i)?.let { m -> scope.launch { ctrl.setMode(m) } }
+                            }
                         }
                     }
                     .pointerInput(ctrl.camera) {
@@ -582,7 +629,8 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
 
             AnimatedVisibility(
                 tip != null && countdown == 0 && mode != CameraMode.Video && mode != CameraMode.Pro,
-                Modifier.align(Alignment.TopCenter).padding(top = 58.dp),
+                // Below the scene badge, so the two never overlap.
+                Modifier.align(Alignment.TopCenter).padding(top = if ((tipsOn || sceneOptimizer) && scene != null) 96.dp else 58.dp),
                 enter = fadeIn() + slideInVertically { -it / 2 }, exit = fadeOut() + slideOutVertically { -it / 2 },
             ) {
                 val t = tip ?: return@AnimatedVisibility
@@ -684,7 +732,13 @@ private fun CameraContent(onClose: () -> Unit, onOpenEditor: (Uri) -> Unit, onOp
                 )
             } else if (mode == CameraMode.Pro) {
                 ProPanel(ctrl)
-            } else LookStrip(lookId, onSelect = { lookId = it; manualLook = true })
+            } else LookStrip(
+                selected = if (lutId != null) null else lookId,
+                onSelect = { lookId = it; lutId = null; manualLook = true },
+                luts = lutEntries, selectedLut = lutId,
+                // A LUT is a complete grade on its own, so the look underneath goes back to Original.
+                onSelectLut = { id -> lutId = id; lookId = Looks.Original.id; manualLook = true },
+            )
         }
     }
 
@@ -882,15 +936,29 @@ private fun ProgressBadge(progress: Int, modifier: Modifier) {
 @Composable
 private fun ModeSelector(modes: List<CameraMode>, selected: CameraMode, onSelect: (CameraMode) -> Unit) {
     if (modes.size < 2) return
-    // Scrolls sideways when the modes don't fit (narrow phones, landscape side bar).
+    // A carousel that keeps the selected mode in the middle, so every mode can be reached and the
+    // current one is always where your eye expects it.
+    val scroll = rememberScrollState()
+    val centres = remember { mutableStateMapOf<CameraMode, Pair<Int, Int>>() }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val viewport = constraints.maxWidth
+        // Half the bar of padding on each side lets the first and last modes reach the middle too. Item
+        // positions are measured inside that padding, so centring item x means scrolling to x + w / 2.
+        LaunchedEffect(selected, centres[selected], viewport) {
+            val (x, w) = centres[selected] ?: return@LaunchedEffect
+            scroll.animateScrollTo((x + w / 2).coerceAtLeast(0))
+        }
+        val side = with(LocalDensity.current) { (viewport / 2).toDp() }
     Row(
-        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+        Modifier.horizontalScroll(scroll).padding(horizontal = side),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         modes.forEach { m ->
             val sel = m == selected
             Column(
-                Modifier.clip(RoundedCornerShape(50)).pressable({ onSelect(m) }).padding(horizontal = 12.dp, vertical = 6.dp),
+                Modifier
+                    .onGloballyPositioned { c -> centres[m] = c.positionInParent().x.toInt() to c.size.width }
+                    .clip(RoundedCornerShape(50)).pressable({ onSelect(m) }).padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -903,7 +971,12 @@ private fun ModeSelector(modes: List<CameraMode>, selected: CameraMode, onSelect
             }
         }
     }
+    }
 }
+
+/** Reads a saved enum by name, falling back when it's missing or no longer exists. */
+private inline fun <reified E : Enum<E>> enumOr(name: String?, fallback: E): E =
+    name?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: fallback
 
 /**
  * Lens buttons built from the phone's real lenses. Drag sideways across them for a continuous
@@ -1247,7 +1320,10 @@ private fun Thumbnail(bitmap: Bitmap?, busy: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun LookStrip(selected: String, onSelect: (String) -> Unit) {
+private fun LookStrip(
+    selected: String?, onSelect: (String) -> Unit,
+    luts: List<com.emaginator.app.imaging.LutEntry> = emptyList(), selectedLut: String? = null, onSelectLut: (String) -> Unit = {},
+) {
     val state = rememberLazyListState()
     LazyRow(
         Modifier.glass(RoundedCornerShape(50)),
@@ -1275,6 +1351,32 @@ private fun LookStrip(selected: String, onSelect: (String) -> Unit) {
                 )
             }
         }
+        // LUTs follow the looks, marked with a small "LUT" tag.
+        items(luts, key = { "lut:" + it.id }) { e ->
+            val isSel = e.id == selectedLut
+            Row(
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(if (isSel) Color.Black.copy(alpha = 0.35f) else Color.Transparent)
+                    .pressable({ onSelectLut(e.id) })
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "LUT",
+                    Modifier.clip(RoundedCornerShape(4.dp)).background(Palette.Accent.copy(alpha = if (isSel) 0.9f else 0.35f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                    color = Palette.Ink,
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    e.name.uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.4.sp),
+                    color = if (isSel) Palette.Accent else Palette.Text.copy(alpha = 0.85f),
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -1284,7 +1386,7 @@ private fun LookStrip(selected: String, onSelect: (String) -> Unit) {
  */
 @Composable
 private fun FrameOverlay(
-    aspect: CameraAspect, grid: GridStyle, roll: Float, faces: List<SeenFace>, showTarget: Boolean, modifier: Modifier,
+    aspect: CameraAspect, grid: GridStyle, roll: () -> Float, faces: List<SeenFace>, showTarget: Boolean, modifier: Modifier,
 ) {
     val dim by animateFloatAsState(if (aspect == CameraAspect.Classic) 0f else 1f, tween(250), label = "dim")
     Canvas(modifier) {
@@ -1336,6 +1438,9 @@ private fun FrameOverlay(
 
         // Horizon level: fixed ticks + a line that tilts with the phone; turns orange when level.
         if (grid != GridStyle.Off) {
+            // Read here, in the draw phase: tilt changes many times a second and should only redraw this
+            // line, not recompose the viewfinder.
+            val roll = roll()
             val level = abs(roll) < 1f
             val col = if (level) Palette.Accent else Color.White.copy(alpha = 0.75f)
             val cx = frame.center.x; val cy = frame.center.y

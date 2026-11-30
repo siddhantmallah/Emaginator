@@ -54,6 +54,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.emaginator.app.ui.glass.GlassChip
+import com.emaginator.app.imaging.Adjustments
+import com.emaginator.app.imaging.AppliedLut
+import com.emaginator.app.imaging.Grade
+import com.emaginator.app.imaging.ImageEngine
+import com.emaginator.app.imaging.LutEntry
+import com.emaginator.app.imaging.LutLibrary
 import com.emaginator.app.ui.glass.GlassIconButton
 import com.emaginator.app.ui.glass.Ic
 import com.emaginator.app.ui.glass.LucideIcon
@@ -82,6 +88,17 @@ fun ReframeScreen(uri: Uri, onClose: () -> Unit) {
     var progress by remember { mutableStateOf<Int?>(null) }
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var savedUri by remember { mutableStateOf<Uri?>(null) }
+    // Optional grade from the LUT library, previewed on the frame and baked into the export.
+    var lutEntries by remember { mutableStateOf<List<LutEntry>>(emptyList()) }
+    var lutId by remember { mutableStateOf<String?>(null) }
+    var lut by remember { mutableStateOf<AppliedLut?>(null) }
+    var graded by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(Unit) { lutEntries = LutLibrary.list(context) }
+    LaunchedEffect(lutId) { lut = lutId?.let { LutLibrary.applied(context, it) } }
+    LaunchedEffect(still, lut) {
+        val s = still; val l = lut
+        graded = if (s != null && l != null) ImageEngine.process(s, Adjustments.None, Grade(lut = l)) else null
+    }
 
     LaunchedEffect(uri) {
         val i = VideoFrames.info(context, uri)
@@ -123,7 +140,7 @@ fun ReframeScreen(uri: Uri, onClose: () -> Unit) {
                         savedUri = null
                         progress = 0
                         exportJob = scope.launch {
-                            val out = Reframe.export(context, uri, i, f) { p -> progress = p }
+                            val out = Reframe.export(context, uri, i, f, lut) { p -> progress = p }
                             progress = null
                             exportJob = null
                             when (out) {
@@ -147,7 +164,7 @@ fun ReframeScreen(uri: Uri, onClose: () -> Unit) {
 
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(12.dp), contentAlignment = Alignment.Center) {
             val i = info
-            val img = still
+            val img = graded ?: still
             when {
                 failed -> Text("Couldn't open this video", color = Palette.TextDim)
                 i == null || img == null || frame == null -> CircularProgressIndicator(color = Palette.Accent, strokeWidth = 2.dp)
@@ -209,6 +226,18 @@ fun ReframeScreen(uri: Uri, onClose: () -> Unit) {
                 value = scrub, onValueChange = { scrub = it },
                 colors = SliderDefaults.colors(thumbColor = Palette.Accent, activeTrackColor = Palette.Accent, inactiveTrackColor = Color.White.copy(alpha = 0.2f)),
             )
+            if (lutEntries.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    item { GlassChip("No grade", lutId == null, onClick = { lutId = null }) }
+                    items(lutEntries.size) { k ->
+                        val e = lutEntries[k]
+                        GlassChip(e.name, lutId == e.id, onClick = { lutId = e.id })
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                 Reframe.Shape.entries.forEach { s ->
                     GlassChip(

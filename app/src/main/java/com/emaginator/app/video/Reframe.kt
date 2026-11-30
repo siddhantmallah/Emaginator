@@ -21,6 +21,11 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import com.emaginator.app.imaging.NRect
+import com.emaginator.app.imaging.Adjustments
+import com.emaginator.app.imaging.AppliedLut
+import com.emaginator.app.imaging.ColorLut
+import com.emaginator.app.imaging.Grade
+import androidx.media3.effect.SingleColorLut
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -77,7 +82,10 @@ object Reframe {
      * export and removes the partial file.
      */
     @OptIn(UnstableApi::class)
-    suspend fun export(context: Context, source: Uri, info: VideoFrames.Info, frame: NRect, onProgress: (Int) -> Unit): Outcome {
+    suspend fun export(
+        context: Context, source: Uri, info: VideoFrames.Info, frame: NRect,
+        lut: AppliedLut? = null, onProgress: (Int) -> Unit,
+    ): Outcome {
         val app = context.applicationContext
         val tmp = File(app.cacheDir, "reframe_${System.currentTimeMillis()}.mp4")
         val (ow, oh) = outputSize(info.width, info.height, frame)
@@ -91,8 +99,14 @@ object Reframe {
             frame.left * 2f - 1f, frame.right * 2f - 1f,
             1f - frame.bottom * 2f, 1f - frame.top * 2f,
         )
+        // Optional grade: the same colour table the photo pipeline uses (log input conversion included),
+        // handed to Media3 as a 33-point cube.
+        val effects = buildList<androidx.media3.common.Effect> {
+            add(crop)
+            if (lut != null) add(SingleColorLut.createFromCube(argbCube(ColorLut.build(Adjustments.None, Grade(lut = lut)))))
+        }
         val item = EditedMediaItem.Builder(MediaItem.fromUri(source))
-            .setEffects(Effects(emptyList(), listOf(crop)))
+            .setEffects(Effects(emptyList(), effects))
             .build()
 
         val result = withContext(Dispatchers.Main) {
@@ -138,6 +152,17 @@ object Reframe {
         val saved = withContext(Dispatchers.IO) { runCatching { publish(app, tmp) }.getOrNull() }
         tmp.delete()
         return if (saved != null) Outcome.Saved(saved) else Outcome.Failed("Couldn't save the video")
+    }
+
+    /** Media3 wants the cube as ARGB ints indexed [red][green][blue]. */
+    private fun argbCube(lut: ColorLut): Array<Array<IntArray>> {
+        val n = ColorLut.N
+        val d = lut.data
+        fun c(v: Float) = (v * 255f + 0.5f).toInt().coerceIn(0, 255)
+        return Array(n) { r -> Array(n) { g -> IntArray(n) { b ->
+            val i = ((b * n + g) * n + r) * 3
+            (0xFF shl 24) or (c(d[i]) shl 16) or (c(d[i + 1]) shl 8) or c(d[i + 2])
+        } } }
     }
 
     /** Copies the finished file into Movies/Emaginator. */

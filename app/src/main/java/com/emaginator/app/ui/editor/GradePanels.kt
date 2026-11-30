@@ -534,3 +534,101 @@ private fun dragHandle(s: MaskShape, handle: Int, nx: Float, ny: Float): MaskSha
     is MaskShape.Linear -> if (handle == 0) s.copy(x0 = nx, y0 = ny) else s.copy(x1 = nx, y1 = ny)
     is MaskShape.Subject -> s
 }
+
+// =============================================================================== LUTs
+
+/**
+ * LUTs: built-in cinema looks and your imported .cube files, with strength and the log format the LUT
+ * expects (ARRI LogC3/LogC4, RED Log3G10, Sony S-Log3 or plain Rec.709). Import adds a .cube to the
+ * library; Export saves the current colour grade as a .cube for other apps.
+ */
+@Composable
+internal fun LutPanel(vm: EditorViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val importer = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) vm.importLut(uri) }
+    val exporter = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri -> if (uri != null) vm.exportLut(uri) }
+    androidx.compose.runtime.LaunchedEffect(vm.lutMessage) {
+        vm.lutMessage?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show(); vm.lutMessage = null }
+    }
+    val current = vm.state.grade.lut
+
+    Column(Modifier.fillMaxSize()) {
+        LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                LutTile("Import", selected = false, onClick = { importer.launch(arrayOf("*/*")) }) {
+                    LucideIcon(Ic.Plus, "Import a .cube LUT", size = 22.dp, tint = Palette.Accent)
+                }
+            }
+            item {
+                LutTile("None", selected = current == null, onClick = { vm.selectLut(null) }) {
+                    LucideIcon(Ic.EyeOff, null, size = 20.dp, tint = Palette.TextDim)
+                }
+            }
+            items(vm.luts, key = { it.id }) { e ->
+                LutTile(e.name, selected = current?.id == e.id, onClick = { vm.selectLut(e.id) }) {
+                    vm.lutThumbs[e.id]?.let {
+                        androidx.compose.foundation.Image(
+                            it, e.name, Modifier.fillMaxSize().padding(2.dp).clip(RoundedCornerShape(12.dp)),
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        )
+                    }
+                }
+            }
+            item {
+                LutTile("Export", selected = false, onClick = { exporter.launch("Emaginator edit.cube") }) {
+                    LucideIcon(Ic.Download, "Export the current grade as a .cube LUT", size = 20.dp)
+                }
+            }
+        }
+        if (current != null) {
+            Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.Bottom) {
+                Box(Modifier.weight(1f)) {
+                    LabeledSlider(
+                        label = current.name, valueText = "${(current.amount * 100).roundToInt()}%",
+                        value = current.amount, bipolar = false,
+                        onChange = vm::previewLutAmount, onEnd = vm::commit,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                // Tap to cycle the input format: what the LUT was made for (most creative LUTs: Rec.709;
+                // camera-maker LUTs: their log). Wrong input = crushed, over-saturated or flat results.
+                Text(
+                    current.input.label,
+                    Modifier.padding(bottom = 6.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.1f))
+                        .pressable({
+                            val all = com.emaginator.app.imaging.LutInput.entries
+                            vm.setLutInput(all[(all.indexOf(current.input) + 1) % all.size])
+                        })
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (current.input == com.emaginator.app.imaging.LutInput.Rec709) Palette.Text else Palette.Accent,
+                )
+                if (vm.luts.firstOrNull { it.id == current.id }?.builtIn == false) {
+                    Spacer(Modifier.width(6.dp))
+                    IconAction(Ic.Trash, "Remove this LUT from the library") { vm.deleteLut(current.id) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LutTile(label: String, selected: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
+    Column(Modifier.width(62.dp).pressable(onClick), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.06f))
+                .border(if (selected) 2.dp else 1.dp, if (selected) Palette.Accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center,
+        ) { content() }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            color = if (selected) Palette.Accent else Palette.TextDim,
+        )
+    }
+}

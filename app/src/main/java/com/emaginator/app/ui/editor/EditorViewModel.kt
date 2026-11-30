@@ -20,6 +20,11 @@ import com.emaginator.app.imaging.PixelIO
 import com.emaginator.app.imaging.Grade
 import com.emaginator.app.imaging.LocalEdit
 import com.emaginator.app.imaging.MaskShape
+import com.emaginator.app.imaging.ColorLut
+import com.emaginator.app.imaging.CubeLut
+import com.emaginator.app.imaging.LutEntry
+import com.emaginator.app.imaging.LutInput
+import com.emaginator.app.imaging.LutLibrary
 import com.emaginator.app.imaging.Geometry
 import com.emaginator.app.imaging.GeometryOps
 import com.emaginator.app.imaging.ImageEngine
@@ -236,9 +241,96 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 val s = 200f / max(src.width, src.height)
                 Bitmap.createScaledBitmap(src, (src.width * s).toInt().coerceAtLeast(1), (src.height * s).toInt().coerceAtLeast(1), true)
             }
+            thumbSrc = small
             for (look in Looks.all) {
                 lookThumbs[look.id] = ImageEngine.process(small, look.adjustments).asImageBitmap()
             }
+            refreshLuts()
+        }
+    }
+
+    // ---------------------------------------------------------------- LUTs
+
+    /** Built-in cinema looks plus every .cube you've imported. */
+    var luts by mutableStateOf<List<LutEntry>>(emptyList()); private set
+    val lutThumbs = mutableStateMapOf<String, ImageBitmap>()
+    /** One-off message for the LUT panel (imported, exported, or why a file was refused). */
+    var lutMessage by mutableStateOf<String?>(null)
+    private var thumbSrc: Bitmap? = null
+
+    fun refreshLuts() {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            luts = LutLibrary.list(ctx)
+            val small = thumbSrc ?: return@launch
+            for (e in luts) {
+                if (lutThumbs.containsKey(e.id)) continue
+                val a = LutLibrary.applied(ctx, e.id) ?: continue
+                lutThumbs[e.id] = ImageEngine.process(small, Adjustments.None, Grade(lut = a)).asImageBitmap()
+            }
+        }
+    }
+
+    /** Applies a LUT from the library (null removes it), keeping the current strength. */
+    fun selectLut(id: String?) {
+        if (id == null) { edit { it.copy(grade = it.grade.copy(lut = null)) }; return }
+        viewModelScope.launch {
+            val amount = state.grade.lut?.amount ?: 1f
+            val a = LutLibrary.applied(getApplication(), id, amount)
+            if (a == null) { lutMessage = "Couldn't load this LUT"; return@launch }
+            edit { it.copy(grade = it.grade.copy(lut = a)) }
+        }
+    }
+
+    fun previewLutAmount(v: Float) = previewGrade { g -> g.copy(lut = g.lut?.copy(amount = v)) }
+
+    /** The log format the LUT expects; remembered for that LUT. */
+    fun setLutInput(input: LutInput) {
+        val cur = state.grade.lut ?: return
+        viewModelScope.launch {
+            LutLibrary.setInput(getApplication(), cur.id, input)
+            edit { it.copy(grade = it.grade.copy(lut = cur.copy(input = input))) }
+            lutThumbs.remove(cur.id)
+            refreshLuts()
+        }
+    }
+
+    fun importLut(uri: Uri) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            runCatching { LutLibrary.import(ctx, uri) }
+                .onSuccess { e ->
+                    lutMessage = "Imported \"${e.name}\" · input ${e.input.label}"
+                    refreshLuts()
+                    selectLut(e.id)
+                }
+                .onFailure { lutMessage = it.message ?: "Couldn't read this file as a .cube LUT" }
+        }
+    }
+
+    fun deleteLut(id: String) {
+        viewModelScope.launch {
+            LutLibrary.delete(getApplication(), id)
+            if (state.grade.lut?.id == id) edit { it.copy(grade = it.grade.copy(lut = null)) }
+            lutThumbs.remove(id)
+            refreshLuts()
+        }
+    }
+
+    /**
+     * Writes the current colour and tone (look, adjustments, curves, HSL and LUT) as a 33-point .cube,
+     * for use in other apps. Local edits, detail, vignette and grain aren't colour tables, so they're not in it.
+     */
+    fun exportLut(out: Uri) {
+        viewModelScope.launch {
+            val s = state
+            runCatching {
+                val cube = withContext(Dispatchers.Default) {
+                    CubeLut.fromColorLut(ColorLut.build(s.effective().clamped(), s.grade), "Emaginator edit")
+                }
+                LutLibrary.export(getApplication(), cube, out)
+            }.onSuccess { lutMessage = "Exported as .cube (colour and tone; not local edits, detail or grain)" }
+                .onFailure { lutMessage = "Couldn't write the LUT: ${it.message}" }
         }
     }
 

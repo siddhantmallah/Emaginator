@@ -82,8 +82,10 @@ class RawCapture(
 class CameraController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
+    /** The mode to open in (the one used last time). */
+    startMode: CameraMode = CameraMode.Photo,
 ) {
-    var mode by mutableStateOf(CameraMode.Photo); private set
+    var mode by mutableStateOf(startMode); private set
     var front by mutableStateOf(false); private set
     var camera by mutableStateOf<Camera?>(null); private set
     var lensSet by mutableStateOf(LensSet.Empty); private set
@@ -658,12 +660,13 @@ class CameraController(
 
     private fun modesFor(isFront: Boolean, set: LensSet): List<CameraMode> = buildList {
         val macro = set.macroLens
-        if (!isFront && macro?.minFocusCm != null && macro.minFocusCm <= 15f) add(CameraMode.Macro)
-        add(CameraMode.Photo)
-        add(CameraMode.Video)
+        // Everyday modes in the middle, specialist ones at the ends (like most camera apps).
         add(CameraMode.Night)
         add(CameraMode.Portrait)
+        add(CameraMode.Photo)
+        add(CameraMode.Video)
         add(CameraMode.Pro)
+        if (!isFront && macro?.minFocusCm != null && macro.minFocusCm <= 15f) add(CameraMode.Macro)
     }
 
     private suspend fun rebind(directId: String? = null) {

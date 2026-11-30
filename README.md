@@ -20,8 +20,13 @@ A free Android camera and photo editor with no ads and no tracking. It gives you
 - Video is recorded straight from the camera, without a look; the viewfinder shows it that way too.
 - Clips are saved to `Movies/Emaginator`.
 
-**Reframe**
-- Open from the camera's thumbnail after recording, or from **Reframe** on the home screen for any video.
+**LUTs**
+- Import any 3D `.cube` LUT (Resolve / Adobe format, up to 129 points) and use it live in the camera, on photos in the editor (with strength), and on videos when reframing. Export your current colour grade as a `.cube` for other apps.
+- Camera-log LUTs work properly: choose the input the LUT was made for and the picture is converted to it first, so ARRI LogC3 / LogC4, RED Log3G10 and Sony S-Log3 LUTs give the intended result instead of a crushed, over-saturated one. The input is guessed from the file name and can be changed with a tap.
+- Six original built-in cinema looks: Cine Neutral, Teal & Orange, Bleach Bypass, Print Film, Cool Night, Soft Pastel. Camera makers' own LUT files aren't bundled; download them from the maker and import them.
+
+**Reframe & grade**
+- Open from the camera's thumbnail after recording, or from **Reframe & grade** on the home screen for any video. Optionally apply a LUT to the export.
 - Pick 16:9, 9:16, 1:1 or 4:5, drag the frame into place, scrub through the clip to check it, and export a new file (the original is untouched). Sound is kept. Uses Media3 Transformer.
 
 **Editor** (photos)
@@ -67,7 +72,8 @@ Stack: Kotlin, Jetpack Compose (BOM 2026.09.00), CameraX 1.6 (incl. camera-video
 | `imaging/ImageEngine.kt` | Multi-core pipeline: denoise, smart sharpen, edge-aware local tone (guided filter), LUT, vignette, grain |
 | `imaging/AutoEnhance.kt` | Scene analysis → auto corrections and sharpening amount |
 | `ui/camera/` | CameraX screen, live GPU look (AGSL), capture → develop → save pipeline, video recording and Open Gate (`VideoControls.kt`) |
-| `video/` | Reframe: frame reading, crop geometry, Media3 export |
+| `video/` | Reframe & grade: frame reading, crop geometry, Media3 export with LUT |
+| `imaging/CubeLut.kt`, `LogSpaces.kt`, `LutLibrary.kt`, `CinemaLooks.kt` | .cube parsing/writing, camera log + gamut conversion, LUT library, built-in looks |
 | `imaging/PixelIO.kt` | Pixel access that keeps the colour space and Ultra HDR gain map |
 | `ui/editor/` | Editor state with undo/redo, live re-render, crop overlay |
 | `ui/glass/` | Glass surfaces, buttons, precision slider, icons |

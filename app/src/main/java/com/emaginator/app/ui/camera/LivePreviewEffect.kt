@@ -13,6 +13,7 @@ import androidx.annotation.RequiresApi
 import com.emaginator.app.R
 import com.emaginator.app.imaging.Adjustments
 import com.emaginator.app.imaging.ColorLut
+import com.emaginator.app.imaging.Grade
 
 /**
  * Live viewfinder effects.
@@ -82,20 +83,21 @@ object LivePreviewEffect {
         }
     """
 
-    data class Look(val adj: Adjustments, val peaking: Boolean, val mask: Bitmap? = null, val blur: Float = 0f)
+    data class Look(val adj: Adjustments, val peaking: Boolean, val mask: Bitmap? = null, val blur: Float = 0f, val grade: Grade = Grade.None)
 
     val supportsPeaking get() = Build.VERSION.SDK_INT >= 33
     val supportsLiveDepth get() = Build.VERSION.SDK_INT >= 33
 
     private var cachedAdj: Adjustments? = null
+    private var cachedGrade: Grade? = null
     private var cachedLut: Bitmap? = null
     private val blank: Bitmap by lazy { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.WHITE) } }
 
     /** [blur] is the portrait preview blur radius as a fraction of the view's long edge (0 = off). */
-    fun apply(view: View, adj: Adjustments, peaking: Boolean = false, mask: Bitmap? = null, blur: Float = 0f) {
-        view.setTag(R.id.tag_preview_look, Look(adj, peaking, mask, blur))
+    fun apply(view: View, adj: Adjustments, peaking: Boolean = false, mask: Bitmap? = null, blur: Float = 0f, grade: Grade = Grade.None) {
+        view.setTag(R.id.tag_preview_look, Look(adj, peaking, mask, blur, grade))
         when {
-            Build.VERSION.SDK_INT >= 33 -> runCatching { applyShader(view, adj, peaking, mask, blur) }
+            Build.VERSION.SDK_INT >= 33 -> runCatching { applyShader(view, adj, peaking, mask, blur, grade) }
                 .onFailure { applyMatrix(view, adj) }
             Build.VERSION.SDK_INT >= 31 -> applyMatrix(view, adj)
             else -> Unit
@@ -106,19 +108,23 @@ object LivePreviewEffect {
         if (Build.VERSION.SDK_INT >= 31) view.setRenderEffect(null)
     }
 
-    private fun lutFor(adj: Adjustments): Bitmap {
-        if (adj == cachedAdj) cachedLut?.let { return it }
-        return ColorLut.build(adj).toBitmap().also { cachedAdj = adj; cachedLut = it }
+    /** The compiled preview shader (a RuntimeShader on Android 13+), reused across updates. */
+    private var cachedShader: Any? = null
+
+    private fun lutFor(adj: Adjustments, grade: Grade = Grade.None): Bitmap {
+        if (adj == cachedAdj && grade == cachedGrade) cachedLut?.let { return it }
+        return ColorLut.build(adj, grade).toBitmap().also { cachedAdj = adj; cachedGrade = grade; cachedLut = it }
     }
 
     @RequiresApi(33)
-    private fun applyShader(view: View, adj: Adjustments, peaking: Boolean, mask: Bitmap?, blur: Float) {
+    private fun applyShader(view: View, adj: Adjustments, peaking: Boolean, mask: Bitmap?, blur: Float, grade: Grade) {
         val depth = mask != null && blur > 0f
-        if (adj == Adjustments.None && !peaking && !depth) { view.setRenderEffect(null); return }
+        if (adj == Adjustments.None && grade.isIdentity && !peaking && !depth) { view.setRenderEffect(null); return }
         val w = view.width.coerceAtLeast(1).toFloat()
         val h = view.height.coerceAtLeast(1).toFloat()
-        val shader = RuntimeShader(AGSL)
-        shader.setInputShader("lut", BitmapShader(lutFor(adj), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+        // Compiling AGSL takes a few ms; compile once and only update inputs and uniforms afterwards.
+        val shader = (cachedShader as? RuntimeShader) ?: RuntimeShader(AGSL).also { cachedShader = it }
+        shader.setInputShader("lut", BitmapShader(lutFor(adj, grade), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
             filterMode = BitmapShader.FILTER_MODE_LINEAR
         })
         val m = if (depth) mask!! else blank

@@ -67,8 +67,19 @@ class ColorLut private constructor(val data: FloatArray) {
             val out = FloatArray(3)
             // Only N distinct input levels per channel: linearise them once instead of per node.
             val lin = FloatArray(N) { toLinear(it / M.toFloat()) }
+            // Optional 3D LUT, applied last: encode the graded colour into the LUT's input space, sample, mix.
+            val lut = grade.lut?.takeIf { it.amount > 0f }
+            val cube = lut?.cube
+            val enc = lut?.let { LogSpaces.Encoder.of(it.input) }
+            val amount = lut?.amount?.coerceIn(0f, 1f) ?: 0f
+            val tmp = FloatArray(3)
             for (b in 0 until N) for (g in 0 until N) for (r in 0 until N) {
                 transform(lin[r], lin[g], lin[b], p, out)
+                if (cube != null) {
+                    enc!!.encode(out[0], out[1], out[2], tmp)
+                    cube.sample(tmp[0], tmp[1], tmp[2], tmp)
+                    for (c in 0 until 3) out[c] = (out[c] + (tmp[c] - out[c]) * amount).coerceIn(0f, 1f)
+                }
                 val i = idx(r, g, b)
                 data[i] = out[0]; data[i + 1] = out[1]; data[i + 2] = out[2]
             }

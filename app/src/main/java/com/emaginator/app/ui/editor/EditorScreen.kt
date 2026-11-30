@@ -356,7 +356,7 @@ private fun BottomPanel(vm: EditorViewModel) {
             transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
             label = "tool",
         ) { tool ->
-            Box(Modifier.fillMaxWidth().height(150.dp)) {
+            Box(Modifier.fillMaxWidth().height(160.dp)) {
                 when (tool) {
                     EditorTool.Auto -> AutoPanel(vm)
                     EditorTool.Looks -> LooksPanel(vm)
@@ -494,6 +494,29 @@ internal fun LabeledSlider(
 
 @Composable
 private fun LooksPanel(vm: EditorViewModel) {
+    var showLuts by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(start = 14.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SegTab("Looks", !showLuts) { showLuts = false }
+            SegTab("LUTs" + if (vm.state.grade.lut != null) " •" else "", showLuts) { showLuts = true }
+        }
+        if (showLuts) LutPanel(vm) else LookList(vm)
+    }
+}
+
+@Composable
+private fun SegTab(text: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        text,
+        Modifier.clip(RoundedCornerShape(50)).background(if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+            .pressable(onClick).padding(horizontal = 12.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.labelMedium,
+        color = if (selected) Palette.Text else Palette.TextDim,
+    )
+}
+
+@Composable
+private fun LookList(vm: EditorViewModel) {
     val s = vm.state
     Column(Modifier.fillMaxSize()) {
         LazyRow(

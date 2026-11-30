@@ -172,7 +172,7 @@ fun HomeScreen(onOpenCamera: () -> Unit, onEditPhoto: (Uri) -> Unit, onReframeVi
                     }
                     Spacer(Modifier.height(12.dp))
                     BigButton(
-                        Ic.Proportions, "Reframe", "A video to 16:9 · 9:16 · 1:1", accent = false,
+                        Ic.Proportions, "Reframe & grade", "A video: 16:9 · 9:16 · 1:1 · LUTs", accent = false,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                     )

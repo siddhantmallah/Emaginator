@@ -123,10 +123,13 @@ data class Hsl(val bands: List<HslShift> = List(HueBand.entries.size) { HslShift
     fun with(b: HueBand, s: HslShift) = Hsl(bands.toMutableList().also { while (it.size < HueBand.entries.size) it += HslShift(); it[b.ordinal] = s })
 }
 
-/** Colour grading that goes into the colour table on top of [Adjustments]: tone curves and HSL. */
+/**
+ * Colour grading that goes into the colour table on top of [Adjustments]: tone curves, HSL and, last,
+ * an optional 3D LUT ([lut], mixed in by its amount).
+ */
 @Immutable
-data class Grade(val curves: Curves = Curves(), val hsl: Hsl = Hsl()) {
-    val isIdentity get() = curves.isIdentity && hsl.isIdentity
+data class Grade(val curves: Curves = Curves(), val hsl: Hsl = Hsl(), val lut: AppliedLut? = null) {
+    val isIdentity get() = curves.isIdentity && hsl.isIdentity && (lut == null || lut.amount <= 0f)
 
     companion object { val None = Grade() }
 }
